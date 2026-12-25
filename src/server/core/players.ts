@@ -14,7 +14,10 @@ import { dayOf } from './periods';
 export type Player = { id: string; name: string };
 
 const day = 86_400_000;
+/** Every player, with when their account was last known to exist. */
 export const playersKey = 'players';
+/** When a player's account was first found missing. */
+export const missingKey = 'missing';
 const statsKey = (userId: string): string => `player:${userId}`;
 
 export function currentPlayer(): Player | undefined {
@@ -76,6 +79,7 @@ export async function meet(player: Player, now: number): Promise<void> {
   await Promise.all([
     saveName(player.id, player.name),
     redis.zAdd(playersKey, { member: player.id, score: now }),
+    redis.hDel(missingKey, [player.id]),
   ]);
 }
 
@@ -159,7 +163,10 @@ export async function forgetStats(userId: string, now: number): Promise<void> {
     `last:${userId}`,
     `streak:${userId}:${dayOf(now)}`
   );
-  await redis.zRem(playersKey, [userId]);
+  await Promise.all([
+    redis.zRem(playersKey, [userId]),
+    redis.hDel(missingKey, [userId]),
+  ]);
 }
 
 /** True for only the first caller until the key expires. */

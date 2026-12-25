@@ -72,6 +72,13 @@ export class LocalRedis {
     if (entry) entry.expires = Date.now() + seconds * 1000;
   }
 
+  /** In seconds, like Redis: -1 when it never expires, -2 when there's no such key. */
+  async expireTime(key: string): Promise<number> {
+    const entry = this.#entry(key);
+    if (!entry) return -2;
+    return entry.expires === undefined ? -1 : Math.floor(entry.expires / 1000);
+  }
+
   async incrBy(key: string, amount: number): Promise<number> {
     const entry = this.#open(key);
     entry.text = String(Number(entry.text ?? 0) + amount);

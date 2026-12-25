@@ -29,7 +29,7 @@ In the app's settings, moderators can also have a new post made every day or eve
 ## Your data
 
 - Bubblewrap stores your user ID, username, scores, level, badges and film choice for the subreddit you play in.
-- **You > Delete my Bubblewrap data** erases it. Data from deleted Reddit accounts is erased automatically.
+- **You > Delete my Bubblewrap data** erases it. Data from deleted Reddit accounts is erased automatically, once the account has been missing for two weeks.
 - Names attached to a sheet expire after 28 days, and race replays after 30.
 - Nothing is posted from your account unless you press **Comment my score**.
 
@@ -55,7 +55,7 @@ For `npm run local`, open `http://localhost:5199/inline.html?user=alice` for the
 
 ## Changelog
 
-* 1.0.0 - Rebuilt from scratch on Devvit Web. Parcels with things inside, Rush, Race, ranks, levels, badges, films and personal wraps. The community pop count carries on from the old version.
+* 1.0.0 - Rebuilt from scratch on Devvit Web. Parcels with things inside, Rush, Race, ranks, levels, badges, films and personal wraps. The community pop count carries on from older versions.
 * 0.4.0 - Updated to using Sorted Sets to properly track user scores. Major refactoring.
 * 0.3.1 - Added loading screen and optimized code a bit
 * 0.3.0 - Updating to Devvit 0.11.4. Adding Realtime multiplayer with other users

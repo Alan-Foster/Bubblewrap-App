@@ -103,12 +103,28 @@ export async function forgetPost(postId: string): Promise<void> {
 
 /** Deletes every wrap a member made. Their name is in the titles, so the posts have to go. */
 export async function forgetOwner(userId: string): Promise<void> {
+  let failure: unknown;
   for (const postId of await redis.hKeys(allWrapsKey(userId))) {
-    const post = await reddit
-      .getPostById(postId as `t3_${string}`)
-      .catch(() => undefined);
-    await post?.delete();
-    await redis.del(postKey(postId));
+    try {
+      await deletePost(postId as `t3_${string}`);
+      await redis.del(postKey(postId));
+      // Taken off one at a time, so another try only has to do what's left.
+      await redis.hDel(allWrapsKey(userId), [postId]);
+    } catch (error) {
+      failure ??= error;
+    }
   }
+  if (failure) throw failure;
   await redis.del(wrapKey(userId), allWrapsKey(userId));
+}
+
+/** Deletes a post, unless it's already gone. Devvit refuses to delete one twice. */
+async function deletePost(postId: `t3_${string}`): Promise<void> {
+  const post = await reddit.getPostById(postId).catch((error: unknown) => {
+    // Devvit's words for a post that doesn't exist. Anything else may be an outage.
+    if (error instanceof Error && error.message.startsWith('no post'))
+      return undefined;
+    throw error;
+  });
+  if (post && post.authorName !== '[deleted]') await post.delete();
 }

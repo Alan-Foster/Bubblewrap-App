@@ -41,12 +41,13 @@
     "createPostForm": "/internal/form/create-post"
   },
   "triggers": {
+    "onAppUpgrade": "/internal/trigger/app-upgrade",
     "onPostDelete": "/internal/trigger/post-delete"
   },
   "scheduler": {
     "tasks": {
-      "auto-post": { "endpoint": "/internal/scheduler/auto-post", "cron": "0 14 * * *" },
-      "forget-deleted": { "endpoint": "/internal/scheduler/forget-deleted", "cron": "20 * * * *" }
+      "auto-post": { "endpoint": "/internal/scheduler/auto-post", "cron": "0 14-23 * * *" },
+      "forget-deleted": { "endpoint": "/internal/scheduler/forget-deleted", "cron": "*/10 * * * *" }
     }
   },
   "settings": {

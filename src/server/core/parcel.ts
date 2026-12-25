@@ -1,4 +1,4 @@
-import { realtime, redis } from '@devvit/web/server';
+import { context, realtime, reddit, redis } from '@devvit/web/server';
 import {
   parcelChannel,
   type GuessResponse,
@@ -28,13 +28,16 @@ import {
 } from './players';
 import { ownerOf } from './posts';
 
-/** The 2024 version of Bubblewrap kept its count here, so communities carry on from it. */
+/** Version 0.4 of Bubblewrap kept its count here too, so communities carry on from it. */
 const totalKey = 'poppedBubbles';
 const totalMember = 'total';
+/** Versions before 0.4 kept a separate count for each post. */
+const oldPostKey = (postId: string): string => `bubblewrap_post:${postId}`;
+const importedKey = 'imported';
 
 const keepSheetSeconds = 7 * 86_400;
-/** Names on a sheet nobody touches go within the 30 days Reddit asks for. */
-const keepNamesSeconds = 28 * 86_400;
+/** With the week a finished sheet is kept, names go within the 30 days Reddit asks for. */
+const keepNamesSeconds = 21 * 86_400;
 const hereMs = 45_000;
 const stuckMs = 5_000;
 const wordBits = 32;
@@ -80,6 +83,48 @@ async function readBits(key: string, size: number): Promise<number[]> {
   });
 }
 
+/** Starts the clock on a list of names. Later pops and guesses don't restart it. */
+async function expireOnce(key: string, seconds: number): Promise<void> {
+  // Zero or less means no expiry has been set yet.
+  if ((await redis.expireTime(key)) <= 0) await redis.expire(key, seconds);
+}
+
+/** Adds a post's count from before version 0.4 to the community's. Only ever counts once. */
+async function importOldCount(postId: string): Promise<void> {
+  const saved = await redis.get(oldPostKey(postId));
+  if (!saved) return;
+  const pops = oldCount(saved);
+  if (pops > 0 && (await redis.hSetNX(importedKey, postId, String(pops))))
+    await redis.zIncrBy(totalKey, totalMember, pops);
+  await redis.del(oldPostKey(postId));
+}
+
+function oldCount(saved: string): number {
+  try {
+    const { poppedCount } = JSON.parse(saved) as { poppedCount?: unknown };
+    return typeof poppedCount === 'number' && Number.isSafeInteger(poppedCount)
+      ? poppedCount
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Brings over the counts of this community's old posts after an upgrade. */
+export async function importOldCounts(): Promise<void> {
+  const posts = await reddit
+    .getPostsByUser({
+      username: context.appName,
+      sort: 'new',
+      limit: 1000,
+      pageSize: 100,
+    })
+    .all();
+  for (const { id, subredditName } of posts) {
+    if (subredditName === context.subredditName) await importOldCount(id);
+  }
+}
+
 async function currentParcel(postId: string): Promise<number> {
   return Number((await redis.hGet(parcelKey(postId), 'n')) ?? 1);
 }
@@ -123,6 +168,8 @@ export async function readParcel(
   userId: string | undefined,
   now: number
 ): Promise<ParcelState> {
+  // Catches any old post the upgrade missed.
+  await importOldCount(postId);
   let n = await currentParcel(postId);
   let popped = await readBits(
     sheetKeys(postId, n).bits,
@@ -252,7 +299,7 @@ export async function popBubbles(
     ownerOf(postId),
     redis
       .zIncrBy(keys.by, player.id, claimed.length)
-      .then(() => redis.expire(keys.by, keepNamesSeconds)),
+      .then(() => expireOnce(keys.by, keepNamesSeconds)),
     award(player.id, { pops: claimed.length, xp }, now),
   ]);
   if (owner && owner.id !== player.id)
@@ -296,7 +343,7 @@ export async function guess(
   if (!(await redis.hSetNX(keys.guesses, player.id, pick))) {
     throw new UserError('You already guessed this one.', 409);
   }
-  await redis.expire(keys.guesses, keepNamesSeconds);
+  await expireOnce(keys.guesses, keepNamesSeconds);
   const answer = parcelItem(postId, n);
   const right = pick === answer;
   const popped = Number((await redis.get(keys.count)) ?? 0);

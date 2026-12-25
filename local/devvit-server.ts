@@ -7,6 +7,7 @@ type LocalContext = {
   username: string | undefined;
   postId: string | undefined;
   subredditName: string;
+  appName: string;
 };
 
 /** Vite loads this file again after an edit, and both copies must share what's saved here. */
@@ -34,6 +35,7 @@ export function actAs<T>(
       username: name,
       postId,
       subredditName: 'local',
+      appName: 'bubblewrap-app',
     },
     run
   );
@@ -63,6 +65,7 @@ export const comments: {
   on: string;
   text: string;
   runAs: string;
+  deleted: boolean;
 }[] = [];
 type LocalPost = { id: string; title: string; deleted: boolean };
 export const posts = keep('posts', (): LocalPost[] => []);
@@ -74,11 +77,19 @@ export const reddit = {
     return { id: post.id, url: `/game.html?post=${post.id}` };
   },
   async getPostById(id: string) {
+    const post = posts.find((saved) => saved.id === id);
+    if (!post) throw new Error(`no post ${id}`);
     return {
+      authorName: post.deleted ? '[deleted]' : 'bubblewrap-app',
       async delete() {
-        const post = posts.find((saved) => saved.id === id);
-        if (post) post.deleted = true;
+        if (post.deleted) throw new Error('delete not allowed.');
+        post.deleted = true;
       },
+    };
+  },
+  getPostsByUser() {
+    return {
+      all: async () => posts.map(({ id }) => ({ id, subredditName: 'local' })),
     };
   },
   async submitComment({
@@ -90,14 +101,22 @@ export const reddit = {
     text: string;
     runAs: string;
   }) {
+    if (comments.some((saved) => saved.id === id && saved.deleted))
+      throw new Error('failed to reply to comment');
     const comment = {
       id: `t1_local${comments.length + 1}`,
       on: id,
       text,
       runAs,
+      deleted: false,
     };
     comments.push(comment);
     return { id: comment.id, distinguish: async () => {} };
+  },
+  async getCommentById(id: string) {
+    const comment = comments.find((saved) => saved.id === id);
+    if (!comment) throw new Error('not found');
+    return { authorName: comment.deleted ? '[deleted]' : 'someone' };
   },
   async getUserById(id: string) {
     return deletedAccounts.has(id) ? undefined : { id };

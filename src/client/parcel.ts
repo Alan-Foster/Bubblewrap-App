@@ -51,6 +51,8 @@ export class ParcelView {
   #credit: { by: string; mvp: string; mvpPops: number } | undefined;
   #channel: string | undefined;
   #gone = false;
+  /** True while the sheet shows pops that never counted, because the server was out of reach. */
+  #owesReset = false;
   #askedToLogIn = false;
 
   #parcelCell = el('strong');
@@ -116,6 +118,7 @@ export class ParcelView {
     this.#note('Loading the sheet…');
     void this.#load();
     document.addEventListener('visibilitychange', this.#onVisible);
+    window.addEventListener('online', this.#onVisible);
     this.#checkTimer = window.setInterval(
       () => void this.#checkIn(),
       checkInMs
@@ -127,6 +130,7 @@ export class ParcelView {
     void this.#flush();
     window.clearInterval(this.#checkTimer);
     document.removeEventListener('visibilitychange', this.#onVisible);
+    window.removeEventListener('online', this.#onVisible);
     if (this.#channel) disconnectRealtime(this.#channel);
     this.#sheet.destroy();
   }
@@ -298,6 +302,7 @@ export class ParcelView {
     const { parcel } = await get<HomeResponse>('home').catch(() => ({
       parcel: undefined,
     }));
+    this.#owesReset = !parcel;
     if (!parcel || this.#gone || this.#opening) return;
     if (this.#state && parcel.n === this.#state.n) this.#redraw(parcel);
     else this.#catchUp(parcel);
@@ -364,6 +369,13 @@ export class ParcelView {
     if (!check || this.#gone) return;
     state.here = check.here;
     this.#showLabel();
+    if (this.#owesReset) {
+      if (!this.#sending && this.#waiting.length === 0) {
+        await this.#reset();
+        if (!this.#owesReset) this.#note('');
+      }
+      return;
+    }
     const behind =
       check.n > state.n ||
       check.poppedCount > this.#sheet.poppedCount ||
@@ -380,6 +392,7 @@ export class ParcelView {
     const board = this.#board;
     if (this.#opening || !state || !board) return;
     this.#opening = true;
+    this.#owesReset = false;
     this.#sheet.enabled = false;
     this.#waiting = [];
     this.#sheet.sync(board.kinds.keys());

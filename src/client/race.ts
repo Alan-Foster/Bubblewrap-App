@@ -247,10 +247,11 @@ export function raceScreen(app: ScreenContext): Screen {
         await post<RaceFinishResponse>('race/finish', { id, taps });
         return;
       } catch (error) {
-        if (!(error instanceof ApiError)) throw error;
-        // Refused the second time round: the first one did arrive.
-        if (error.status === 409 && attempt > 0) return;
-        if (error.status !== 0 || attempt >= 3) throw error;
+        // 429 means the first one did arrive and is still being saved.
+        const again =
+          error instanceof ApiError &&
+          (error.status === 0 || error.status === 429);
+        if (!again || attempt >= 3) throw error;
         await wait(600);
       }
     }

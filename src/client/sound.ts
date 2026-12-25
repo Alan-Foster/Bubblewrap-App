@@ -22,9 +22,13 @@ export function setMuted(value: boolean): void {
   }
 }
 
-/** Browsers only allow sound after a tap, so this runs inside one. */
+/**
+ * Browsers only allow sound after a tap. Anything made before then would wait and play all at
+ * once at the first tap, so it's skipped.
+ */
 function open(): AudioContext | undefined {
-  if (muted) return undefined;
+  if (muted || navigator.userActivation?.hasBeenActive === false)
+    return undefined;
   try {
     audio ??= new AudioContext();
     if (audio.state === 'suspended') void audio.resume();

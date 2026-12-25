@@ -1,4 +1,4 @@
-import { settings } from '@devvit/web/server';
+import { redis, settings } from '@devvit/web/server';
 import type {
   OnPostDeleteRequest,
   TriggerResponse,
@@ -7,7 +7,7 @@ import type {
 import { Hono } from 'hono';
 import { UserError } from '../core/errors';
 import { forgetDeletedAccounts } from '../core/forget';
-import { forgetParcel } from '../core/parcel';
+import { forgetParcel, importOldCounts } from '../core/parcel';
 import { once } from '../core/players';
 import { createCommunityPost, defaultTitle, forgetPost } from '../core/posts';
 import { dayOf } from '../core/periods';
@@ -74,6 +74,14 @@ internal.post('/trigger/post-delete', async (c) => {
   return c.json<TriggerResponse>({});
 });
 
+internal.post('/trigger/app-upgrade', async (c) => {
+  await importOldCounts();
+  return c.json<TriggerResponse>({});
+});
+
+const autoPostTries = 3;
+
+/** Runs every hour from 14:00 UTC, so a post that failed gets another try the same day. */
 internal.post('/scheduler/auto-post', async (c) => {
   // A select setting arrives as a list with one choice in it.
   const saved = await settings.get<string | string[]>('autoPost');
@@ -82,8 +90,16 @@ internal.post('/scheduler/auto-post', async (c) => {
   const due =
     often === 'daily' ||
     (often === 'weekly' && new Date(now).getUTCDay() === 1);
-  if (due && (await once(`auto-post:${dayOf(now)}`, 2 * 86_400))) {
-    await createCommunityPost(defaultTitle);
+  const key = `auto-post:${dayOf(now)}`;
+  if (due && (await once(key, 2 * 86_400))) {
+    try {
+      await createCommunityPost(defaultTitle);
+    } catch (error) {
+      const failures = await redis.incrBy(`${key}:failed`, 1);
+      await redis.expire(`${key}:failed`, 2 * 86_400);
+      if (failures < autoPostTries) await redis.del(key);
+      throw error;
+    }
   }
   return c.json({});
 });

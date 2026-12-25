@@ -1,10 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   actAs,
   comments,
   deletedAccounts,
   listeners,
   posts,
+  reddit,
   redis,
   settingValues,
 } from '../local/devvit-server';
@@ -41,6 +42,9 @@ beforeEach(() => {
   listeners.add((channel, message) => sent.push({ channel, message }));
 });
 
+afterEach(() => void vi.restoreAllMocks());
+
+const day = 86_400_000;
 const pass = (ms: number): void => void vi.setSystemTime(Date.now() + ms);
 
 async function call<T>(
@@ -106,7 +110,24 @@ describe('the shared parcel', () => {
     expect((await home('ann')).me?.name).toBe('ann');
   });
 
-  it('carries on from the 2024 pop count', async () => {
+  it('carries on from the counts older versions kept for each post', async () => {
+    await redis.zAdd('poppedBubbles', { member: 'total', score: 100 });
+    posts.push({ id: 't3_old', title: 'Old', deleted: false });
+    const old = (poppedCount: unknown) => JSON.stringify({ poppedCount });
+    await redis.set('bubblewrap_post:t3_old', old(40));
+    await redis.set('bubblewrap_post:t3_missed', old(3));
+    await redis.set('bubblewrap_post:t3_broken', 'not JSON');
+    const upgrade = () => call(undefined, '/internal/trigger/app-upgrade', {});
+    expect((await upgrade()).status).toBe(200);
+    await upgrade();
+    expect((await home('ann')).parcel.total).toBe(140);
+    // One the upgrade didn't find counts when someone opens it, and only once.
+    await Promise.all([home('ann', 't3_missed'), home('ben', 't3_missed')]);
+    await home('ann', 't3_broken');
+    expect((await home('ann')).parcel.total).toBe(143);
+  });
+
+  it('carries on from the pop count of version 0.4', async () => {
     await redis.zAdd('poppedBubbles', { member: 'total', score: 183 });
     const [i] = plainOnes(1);
     await call('ann', '/api/pop', { n: 1, bubbles: [i] });
@@ -430,6 +451,43 @@ describe('Rush', () => {
   });
 });
 
+describe('sharing after the pinned comment is gone', () => {
+  async function share(user: string) {
+    const { body: run } = await call<RushStart>(user, '/api/rush/start', {});
+    pass(70_000);
+    await call(user, '/api/rush/finish', {
+      id: run.id,
+      taps: tapsAt(run.seed, true, 220),
+    });
+    return (await call(user, '/api/rush/share', {})).status;
+  }
+
+  it('starts a new one', async () => {
+    expect(await share('ann')).toBe(200);
+    const [pinned] = comments;
+    if (pinned) pinned.deleted = true;
+    expect(await share('ben')).toBe(200);
+    expect(await share('cat')).toBe(200);
+    expect(comments.map(({ runAs }) => runAs)).toEqual([
+      'APP',
+      'USER',
+      'APP',
+      'USER',
+      'USER',
+    ]);
+    expect(comments[3]?.on).toBe(comments[2]?.id);
+    expect(comments[4]?.on).toBe(comments[2]?.id);
+  });
+
+  it('keeps the old one if Reddit only had a hiccup', async () => {
+    expect(await share('ann')).toBe(200);
+    vi.spyOn(reddit, 'submitComment').mockRejectedValueOnce(new Error('503'));
+    expect(await share('ben')).toBe(500);
+    expect((await call('ben', '/api/rush/share', {})).status).toBe(200);
+    expect(comments.filter(({ runAs }) => runAs === 'APP')).toHaveLength(1);
+  });
+});
+
 describe('Race', () => {
   it('puts people who join together in one room and pays the winner once', async () => {
     const [ann, ben] = await Promise.all([
@@ -498,6 +556,51 @@ describe('Race', () => {
     expect(body.standings).toHaveLength(1);
   });
 
+  it('gives the same answer again if the first one got lost', async () => {
+    const { body: room } = await call<RaceRoom>('ann', '/api/race/join', {});
+    pass(41_000);
+    const body = { id: room.id, taps: tapsAt(room.seed, false, 200) };
+    const first = await call<{ score: number }>(
+      'ann',
+      '/api/race/finish',
+      body
+    );
+    const pops = (await home('ann')).me?.stats.pops;
+    pass(10_000);
+    const again = await call<{ score: number }>(
+      'ann',
+      '/api/race/finish',
+      body
+    );
+    expect(again.status).toBe(200);
+    expect(again.body.score).toBe(first.body.score);
+    expect((await home('ann')).me?.stats.pops).toBe(pops);
+  });
+
+  it('says so when a result is too late', async () => {
+    const { body: room } = await call<RaceRoom>('ann', '/api/race/join', {});
+    pass(10_000 + 30_000 + 4_001);
+    const late = await call<{ error: string }>('ann', '/api/race/finish', {
+      id: room.id,
+      taps: tapsAt(room.seed, false, 200),
+    });
+    expect(late.status).toBe(409);
+    expect(late.body.error).toContain('too late');
+  });
+
+  it('keeps people turned away from a full lobby together', async () => {
+    for (let i = 0; i < 8; i++) await call(`p${i}`, '/api/race/join', {});
+    const full = await redis.get('race:open');
+    const ann = await call<RaceRoom>('ann', '/api/race/join', {});
+    // Ben looked at the same moment as Ann, so he still sees the full lobby.
+    vi.spyOn(redis, 'get').mockResolvedValueOnce(full);
+    const ben = await call<RaceRoom>('ben', '/api/race/join', {});
+    const cat = await call<RaceRoom>('cat', '/api/race/join', {});
+    expect(ann.body.id).not.toBe(full);
+    expect(ben.body.id).toBe(ann.body.id);
+    expect(cat.body.id).toBe(ann.body.id);
+  });
+
   it('holds eight', async () => {
     const rooms = [];
     for (let i = 0; i < 9; i++) {
@@ -537,16 +640,117 @@ describe('forgetting', () => {
     });
   }
 
+  /** Runs the cleanup job a few times a day, for a number of days. */
+  async function cleanUp(days: number) {
+    for (let i = 0; i < days * 4; i++) {
+      pass(day / 4);
+      const { status } = await call(
+        undefined,
+        '/internal/scheduler/forget-deleted',
+        {}
+      );
+      expect(status).toBe(200);
+    }
+  }
+
   it('removes deleted accounts and leaves everyone else', async () => {
     await playEverything('gone');
     await playEverything('ann');
     deletedAccounts.add('t2_gone');
-    await call(undefined, '/internal/scheduler/forget-deleted', {});
-    // What's left expires by itself: names on a sheet in 28 days, runs and races in minutes.
-    pass(29 * 86_400_000);
+    await cleanUp(29);
     expect(redis.dump()).not.toContain('gone');
     expect(redis.dump()).toContain('t2_ann');
     expect(posts.filter(({ deleted }) => deleted)).toHaveLength(1);
+  });
+
+  it('keeps players whose accounts come back', async () => {
+    await playEverything('ann');
+    deletedAccounts.add('t2_ann');
+    await cleanUp(13);
+    deletedAccounts.clear();
+    await cleanUp(10);
+    // A second absence starts from zero.
+    deletedAccounts.add('t2_ann');
+    await cleanUp(10);
+    expect((await home('ann')).me?.stats.pops).toBeGreaterThan(0);
+    expect(posts.some(({ deleted }) => deleted)).toBe(false);
+  });
+
+  it('gets through a very large community in time', async () => {
+    const players = Array.from({ length: 30_000 }, (_, i) => ({
+      member: `t2_p${i}`,
+      score: start,
+    }));
+    await redis.zAdd('players', ...players);
+    const asked = new Set<string>();
+    vi.spyOn(reddit, 'getUserById').mockImplementation(async (id) => {
+      asked.add(id);
+      return { id };
+    });
+    pass(7 * day);
+    // Every ten minutes for three and a half days.
+    for (let i = 0; i < 504; i++) {
+      pass(600_000);
+      await call(undefined, '/internal/scheduler/forget-deleted', {});
+    }
+    expect(asked.size).toBe(30_000);
+  }, 60_000);
+
+  it('finishes a deletion that failed half way', async () => {
+    await call('ann', '/api/wrap', {});
+    pass(8 * day);
+    await call('ann', '/api/wrap', {});
+    const real = reddit.getPostById;
+    vi.spyOn(reddit, 'getPostById')
+      .mockImplementationOnce(real)
+      .mockRejectedValueOnce(new Error('503'));
+    expect((await call('ann', '/api/forget-me', {})).status).toBe(500);
+    expect(posts.map(({ deleted }) => deleted)).toEqual([true, false]);
+    expect((await call('ann', '/api/forget-me', {})).status).toBe(200);
+    expect(posts.map(({ deleted }) => deleted)).toEqual([true, true]);
+    expect(redis.dump()).not.toContain('ann');
+  });
+
+  it('copes with a wrap that is already deleted', async () => {
+    await call('ann', '/api/wrap', {});
+    for (const saved of posts) saved.deleted = true;
+    expect((await call('ann', '/api/forget-me', {})).status).toBe(200);
+    expect(redis.dump()).not.toContain('ann');
+  });
+
+  it('carries on past an account that fails', async () => {
+    await home('bad');
+    await home('gone');
+    deletedAccounts.add('t2_gone');
+    const real = reddit.getUserById;
+    vi.spyOn(reddit, 'getUserById').mockImplementation(async (id) => {
+      if (id === 't2_bad') throw new Error('503');
+      return real(id);
+    });
+    await cleanUp(29);
+    expect(redis.dump()).not.toContain('gone');
+    expect(redis.dump()).toContain('t2_bad');
+  });
+
+  it('drops names from a sheet in time, even if others keep popping it', async () => {
+    const [a, b, c, d] = plainOnes(1);
+    await call('gone', '/api/pop', { n: 1, bubbles: [a] });
+    await call('gone', '/api/guess', { n: 1, pick: guessOptions(post, 1)[0] });
+    await call('gone', '/api/forget-me', {});
+    for (const bubble of [b, c, d]) {
+      pass(10 * day - 1);
+      await call('ann', '/api/pop', { n: 1, bubbles: [bubble] });
+    }
+    expect(redis.dump()).not.toContain('gone');
+  });
+
+  it('drops names in time when the sheet is finished late', async () => {
+    await call('gone', '/api/pop', { n: 1, bubbles: plainOnes(1).slice(0, 1) });
+    await call('gone', '/api/forget-me', {});
+    pass(27 * day);
+    await finishSheet('ann', 1);
+    pass(3 * day);
+    expect(redis.dump()).not.toContain('gone');
   });
 
   it('removes what a deleted post stored', async () => {
@@ -571,5 +775,22 @@ describe('scheduled posts', () => {
     pass(86_400_000);
     await run();
     expect(posts).toHaveLength(2);
+  });
+
+  it('try again later the same day after a failure, but not forever', async () => {
+    const run = () => call(undefined, '/internal/scheduler/auto-post', {});
+    settingValues.autoPost = ['daily'];
+    const submit = vi
+      .spyOn(reddit, 'submitCustomPost')
+      .mockRejectedValueOnce(new Error('503'));
+    expect((await run()).status).toBe(500);
+    expect((await run()).status).toBe(200);
+    await run();
+    expect(posts).toHaveLength(1);
+    pass(day);
+    submit.mockClear();
+    submit.mockRejectedValue(new Error('503'));
+    for (let i = 0; i < 6; i++) await run();
+    expect(submit).toHaveBeenCalledTimes(3);
   });
 });

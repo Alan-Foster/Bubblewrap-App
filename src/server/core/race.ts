@@ -83,8 +83,7 @@ async function pickGhosts(track: number): Promise<Ghost[]> {
     .map((ghost) => JSON.parse(ghost) as Ghost);
 }
 
-/** Finds the lobby that's open now, or opens one. */
-async function openRoom(now: number): Promise<string> {
+async function createRoom(now: number): Promise<string> {
   const id = randomUUID().replaceAll('-', '');
   const startAt = now + raceRules.lobbyMs;
   const track = randomInt(1, tracks + 1);
@@ -94,30 +93,60 @@ async function openRoom(now: number): Promise<string> {
     ghosts: JSON.stringify(await pickGhosts(track)),
   });
   await redis.expire(roomKey(id), keepRoomSeconds);
+  return id;
+}
+
+const lobbyEnd = (startAt: number): Date =>
+  new Date(startAt - raceRules.closeMs);
+
+/** Finds the lobby that's open now, or opens one. */
+async function openRoom(now: number): Promise<string> {
+  const id = await createRoom(now);
   await redis.set(openKey, id, {
     nx: true,
-    expiration: new Date(startAt - raceRules.closeMs),
+    expiration: lobbyEnd(now + raceRules.lobbyMs),
   });
   // If two people open a lobby at once, both end up in whichever was saved first.
   return (await redis.get(openKey)) ?? id;
 }
 
+/** The lobby that follows a full or closing one. Everyone turned away gets the same one. */
+async function roomAfter(id: string, now: number): Promise<string> {
+  const known = await redis.hGet(roomKey(id), 'next');
+  if (known) return known;
+  const next = await createRoom(now);
+  await redis.hSetNX(roomKey(id), 'next', next);
+  return (await redis.hGet(roomKey(id), 'next')) ?? next;
+}
+
+/** Finds a lobby this player can still get into. */
+async function findRoom(
+  userId: string,
+  now: number
+): Promise<{ id: string; room: Room } | undefined> {
+  const first = (await redis.get(openKey)) ?? (await openRoom(now));
+  let id = first;
+  for (let tries = 0; tries < 10; tries++) {
+    const room = await readRoom(id);
+    if (!room) return undefined;
+    const inRoom = room.racers.some((racer) => racer.userId === userId);
+    const open = room.startAt - now >= raceRules.closeMs;
+    if (open && (inRoom || room.racers.length < raceRules.maxRacers)) {
+      if (id !== first)
+        await redis.set(openKey, id, { expiration: lobbyEnd(room.startAt) });
+      return { id, room };
+    }
+    id = await roomAfter(id, now);
+  }
+  return undefined;
+}
+
 export async function joinRace(player: Player, now: number): Promise<RaceRoom> {
   await throttle('race', player.id, 1, 12, 60, now);
-  let id = (await redis.get(openKey)) ?? (await openRoom(now));
-  let room = await readRoom(id);
-  const inRoom = room?.racers.some((racer) => racer.userId === player.id);
-  if (
-    !room ||
-    room.startAt - now < raceRules.closeMs ||
-    (!inRoom && room.racers.length >= raceRules.maxRacers)
-  ) {
-    await redis.del(openKey);
-    id = await openRoom(now);
-    room = await readRoom(id);
-  }
-  if (!room)
+  const found = await findRoom(player.id, now);
+  if (!found)
     throw new UserError("The race couldn't be set up. Try again.", 409);
+  const { id, room } = found;
   const racer: Racer = {
     name: player.name,
     film: await filmOf(player.id),
@@ -174,11 +203,15 @@ export async function finishRace(
   now: number
 ): Promise<RaceFinishResponse> {
   const { room, racer } = await requireRacer(id, player);
-  const late = now > room.startAt + raceMs + raceRules.graceMs;
-  if (racer.done || late) throw new UserError('This race is over.', 409);
-  if (!(await redis.hSetNX(roomKey(id), `finished:${player.id}`, '1'))) {
-    throw new UserError('This race is over.', 409);
-  }
+  // The first answer got lost on its way back, so give it again.
+  if (racer.done) return { score: racer.score, pops: 0 };
+  const finished = `finished:${player.id}`;
+  const saving = (): UserError =>
+    new UserError('Your result is still being saved.', 429);
+  if (await redis.hGet(roomKey(id), finished)) throw saving();
+  if (now > room.startAt + raceMs + raceRules.graceMs)
+    throw new UserError('Your result arrived too late to count.', 409);
+  if (!(await redis.hSetNX(roomKey(id), finished, '1'))) throw saving();
   const run = check(`track-${room.track}`, false, taps, now - room.startAt);
   const done: Racer = {
     name: racer.name,
