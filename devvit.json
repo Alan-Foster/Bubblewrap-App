@@ -1,0 +1,79 @@
+{
+  "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
+  "name": "bubblewrap-app",
+  "post": {
+    "dir": "dist/client",
+    "entrypoints": {
+      "default": { "entry": "inline.html", "height": "tall", "inline": true },
+      "game": { "entry": "game.html" },
+      "rush": { "entry": "rush.html" },
+      "race": { "entry": "race.html" },
+      "_direct_launch": { "entry": "game.html" }
+    }
+  },
+  "server": {
+    "dir": "dist/server",
+    "entry": "index.cjs"
+  },
+  "permissions": {
+    "redis": true,
+    "realtime": true,
+    "reddit": {
+      "enable": true,
+      "asUser": ["SUBMIT_COMMENT"]
+    }
+  },
+  "marketingAssets": {
+    "icon": "assets/icon.png"
+  },
+  "menu": {
+    "items": [
+      {
+        "label": "Add a Bubblewrap post",
+        "description": "Create a sheet the whole community pops together",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/create-post"
+      }
+    ]
+  },
+  "forms": {
+    "createPostForm": "/internal/form/create-post"
+  },
+  "triggers": {
+    "onPostDelete": "/internal/trigger/post-delete"
+  },
+  "scheduler": {
+    "tasks": {
+      "auto-post": { "endpoint": "/internal/scheduler/auto-post", "cron": "0 14 * * *" },
+      "forget-deleted": { "endpoint": "/internal/scheduler/forget-deleted", "cron": "20 * * * *" }
+    }
+  },
+  "settings": {
+    "subreddit": {
+      "allowWraps": {
+        "type": "boolean",
+        "label": "Let members create their own bubble wrap post",
+        "helpText": "Each member can have one at a time, and can replace it after 7 days.",
+        "defaultValue": true
+      },
+      "autoPost": {
+        "type": "select",
+        "label": "Create a new community post automatically",
+        "options": [
+          { "label": "Never", "value": "never" },
+          { "label": "Every day", "value": "daily" },
+          { "label": "Every Monday", "value": "weekly" }
+        ],
+        "defaultValue": "never"
+      }
+    }
+  },
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite build --watch"
+  },
+  "dev": {
+    "subreddit": "bubblewrap_app_dev"
+  }
+}
