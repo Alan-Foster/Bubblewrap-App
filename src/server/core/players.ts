@@ -88,6 +88,14 @@ export async function isKnown(userId: string): Promise<boolean> {
   return (await redis.zScore(playersKey, userId)) !== undefined;
 }
 
+/**
+ * Starts saving a player's details the first time they play. Just looking at a post saves
+ * nothing, so erased data stays erased until they play again.
+ */
+export async function meetIfNew(player: Player, now: number): Promise<void> {
+  if (!(await isKnown(player.id))) await meet(player, now);
+}
+
 export type Earned = {
   pops?: number;
   xp?: number;

@@ -11,6 +11,7 @@ import { forgetParcel, importOldCounts } from '../core/parcel';
 import { once } from '../core/players';
 import { createCommunityPost, defaultTitle, forgetPost } from '../core/posts';
 import { dayOf } from '../core/periods';
+import { forgetOldGhosts } from '../core/race';
 import { forgetThread } from '../core/share';
 
 /** Endpoints Reddit calls for menu items, forms, triggers and scheduled jobs. */
@@ -105,8 +106,10 @@ internal.post('/scheduler/auto-post', async (c) => {
 });
 
 internal.post('/scheduler/forget-deleted', async (c) => {
-  const forgotten = await forgetDeletedAccounts(Date.now());
+  const now = Date.now();
+  const forgotten = await forgetDeletedAccounts(now);
   if (forgotten > 0)
     console.log(`Removed saved data for ${forgotten} deleted accounts`);
+  await forgetOldGhosts(now);
   return c.json({});
 });

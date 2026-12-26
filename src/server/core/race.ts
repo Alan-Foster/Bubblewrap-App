@@ -17,6 +17,7 @@ import { UserError } from './errors';
 import {
   award,
   filmOf,
+  isKnown,
   loadMe,
   throttle,
   withinLimit,
@@ -36,6 +37,7 @@ const racerField = (userId: string): string => `racer:${userId}`;
 const ghostsKey = (track: number): string => `ghosts:${track}`;
 
 type SavedRacer = Racer & { userId: string };
+type SavedGhost = Ghost & { at: number };
 type Room = {
   track: number;
   startAt: number;
@@ -80,7 +82,10 @@ async function pickGhosts(track: number): Promise<Ghost[]> {
   const saved = Object.values(await redis.hGetAll(ghostsKey(track)));
   return shuffle(saved, Math.random)
     .slice(0, ghostsPerRace)
-    .map((ghost) => JSON.parse(ghost) as Ghost);
+    .map((ghost) => {
+      const { name, film, score, curve } = JSON.parse(ghost) as SavedGhost;
+      return { name, film, score, curve };
+    });
 }
 
 async function createRoom(now: number): Promise<string> {
@@ -211,20 +216,29 @@ export async function finishRace(
   if (await redis.hGet(roomKey(id), finished)) throw saving();
   if (now > room.startAt + raceMs + raceRules.graceMs)
     throw new UserError('Your result arrived too late to count.', 409);
-  if (!(await redis.hSetNX(roomKey(id), finished, '1'))) throw saving();
   const run = check(`track-${room.track}`, false, taps, now - room.startAt);
+  if (!(await redis.hSetNX(roomKey(id), finished, '1'))) throw saving();
   const done: Racer = {
     name: racer.name,
     film: racer.film,
     score: run.score,
     done: true,
   };
-  const pops = await withinLimit(player.id, run.pops, now);
+  let pops: number;
+  try {
+    pops = await withinLimit(player.id, run.pops, now);
+    await redis.hSet(roomKey(id), {
+      [racerField(player.id)]: JSON.stringify(done),
+    });
+  } catch (error) {
+    // Let them try again, or the result would be stuck as still being saved.
+    await redis.hDel(roomKey(id), [finished]);
+    throw error;
+  }
   await Promise.all([
-    redis.hSet(roomKey(id), { [racerField(player.id)]: JSON.stringify(done) }),
     award(player.id, { pops, xp: rushXp(run.score) }, now),
     run.score > 0
-      ? saveGhost(room.track, player, { ...done, curve: run.curve })
+      ? saveGhost(room.track, player, { ...done, curve: run.curve }, now)
       : undefined,
   ]);
   await send(id, {
@@ -240,10 +254,11 @@ export async function finishRace(
 async function saveGhost(
   track: number,
   player: Player,
-  { name, film, score, curve }: Racer & { curve: number[] }
+  { name, film, score, curve }: Racer & { curve: number[] },
+  now: number
 ): Promise<void> {
   const key = ghostsKey(track);
-  const ghost: Ghost = { name, film, score, curve };
+  const ghost: SavedGhost = { name, film, score, curve, at: now };
   await redis.hSet(key, { [player.id]: JSON.stringify(ghost) });
   await redis.expire(key, keepGhostSeconds);
   const others = (await redis.hKeys(key)).filter(
@@ -277,8 +292,10 @@ export async function settleRace(
   if (await redis.hSetNX(roomKey(id), 'settled', '1')) {
     const top = standings[0]?.score ?? 0;
     await Promise.all(
-      standings.map(({ userId, score }) =>
-        award(
+      standings.map(async ({ userId, score }) => {
+        // Paying someone who deleted their data would start saving it again.
+        if (!(await isKnown(userId))) return;
+        await award(
           userId,
           {
             xp: winnings(userId),
@@ -286,8 +303,8 @@ export async function settleRace(
               standings.length > 1 && score === top && score > 0 ? 1 : 0,
           },
           now
-        )
-      )
+        );
+      })
     );
     await send(id, { t: 'settled', standings: publicRacers(standings) });
   }
@@ -296,6 +313,20 @@ export async function settleRace(
     xp: winnings(player.id),
     me: await loadMe(player, now),
   };
+}
+
+/** Drops old replays. Their list only expires by itself once nobody races on that track. */
+export async function forgetOldGhosts(now: number): Promise<void> {
+  for (let track = 1; track <= tracks; track++) {
+    const saved = Object.entries(await redis.hGetAll(ghostsKey(track)));
+    const old = saved
+      .filter(
+        ([, ghost]) =>
+          (JSON.parse(ghost) as SavedGhost).at <= now - keepGhostSeconds * 1000
+      )
+      .map(([userId]) => userId);
+    if (old.length > 0) await redis.hDel(ghostsKey(track), old);
+  }
 }
 
 export async function forgetGhosts(userId: string): Promise<void> {

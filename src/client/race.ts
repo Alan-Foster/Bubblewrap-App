@@ -250,7 +250,7 @@ export function raceScreen(app: ScreenContext): Screen {
         // 429 means the first one did arrive and is still being saved.
         const again =
           error instanceof ApiError &&
-          (error.status === 0 || error.status === 429);
+          (error.status === 0 || error.status === 429 || error.status >= 500);
         if (!again || attempt >= 3) throw error;
         await wait(600);
       }

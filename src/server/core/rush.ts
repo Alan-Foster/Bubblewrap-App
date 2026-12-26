@@ -49,6 +49,8 @@ export function check(
   return run;
 }
 
+type SavedResult = Omit<RushResult, 'rank' | 'me'>;
+
 export async function finishRush(
   player: Player,
   postId: string,
@@ -62,42 +64,54 @@ export async function finishRush(
       'This run took too long to arrive, so it was not saved.'
     );
   }
-  if (!(await redis.hSetNX(runKey(id), 'finished', '1'))) {
-    // The first reply may have been lost on the way, so give it again.
-    if (saved.result) return JSON.parse(saved.result) as RushResult;
-    throw new UserError('This run is already being saved.', 409);
-  }
+  // The first reply may have been lost on the way, so give it again.
+  if (saved.result)
+    return withPlace(player, JSON.parse(saved.result) as SavedResult, now);
   const run = check(saved.seed, true, taps, now - Number(saved.at));
+  if (!(await redis.hSetNX(runKey(id), 'finished', '1')))
+    throw new UserError('This run is already being saved.', 409);
+
   const xp = rushXp(run.score);
-  const [best, pops] = await Promise.all([
-    saveRush(player.id, run.score, now),
-    withinLimit(player.id, run.pops, now),
-  ]);
-  const last: LastRun = {
-    postId,
-    score: run.score,
-    bestStreak: run.bestStreak,
-  };
-  await Promise.all([
-    award(player.id, { rushRuns: 1, xp, pops }, now),
-    redis.set(lastRunKey(player.id), JSON.stringify(last), {
+  let pops: number;
+  let result: SavedResult;
+  try {
+    // Doing any of this twice does no harm.
+    const last: LastRun = {
+      postId,
+      score: run.score,
+      bestStreak: run.bestStreak,
+    };
+    pops = await withinLimit(player.id, run.pops, now);
+    await redis.set(lastRunKey(player.id), JSON.stringify(last), {
       expiration: new Date(now + 3_600_000),
-    }),
-  ]);
+    });
+    result = {
+      score: run.score,
+      pops: run.pops,
+      bestStreak: run.bestStreak,
+      sheets: run.sheets,
+      xp,
+      best: await saveRush(player.id, run.score, now),
+    };
+    await redis.hSet(runKey(id), { result: JSON.stringify(result) });
+  } catch (error) {
+    // Let them try again, or the run would be stuck as already being saved.
+    await redis.hDel(runKey(id), ['finished']);
+    throw error;
+  }
+  // Paid after the result is saved, so another try can't pay twice.
+  await award(player.id, { rushRuns: 1, xp, pops }, now);
+  return withPlace(player, result, now);
+}
+
+async function withPlace(
+  player: Player,
+  result: SavedResult,
+  now: number
+): Promise<RushResult> {
   const [rank, me] = await Promise.all([
     placeOn(boardKey('rush', 'day', now), player.id),
     loadMe(player, now),
   ]);
-  const result: RushResult = {
-    score: run.score,
-    pops: run.pops,
-    bestStreak: run.bestStreak,
-    sheets: run.sheets,
-    xp,
-    best,
-    ...(rank === undefined ? {} : { rank }),
-    me,
-  };
-  await redis.hSet(runKey(id), { result: JSON.stringify(result) });
-  return result;
+  return { ...result, ...(rank === undefined ? {} : { rank }), me };
 }

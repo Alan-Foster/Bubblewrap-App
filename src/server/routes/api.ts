@@ -26,10 +26,13 @@ import { forgetPlayer } from '../core/forget';
 import { checkIn, guess, popBubbles, readParcel } from '../core/parcel';
 import {
   currentPlayer,
+  isKnown,
   loadMe,
   meet,
+  meetIfNew,
   requirePlayer,
   setFilm,
+  type Player,
 } from '../core/players';
 import { currentPostId, openWrap, wrapsAllowed } from '../core/posts';
 import { finishRace, joinRace, raceProgress, settleRace } from '../core/race';
@@ -79,6 +82,13 @@ function tapsFrom(value: unknown): Tap[] {
   });
 }
 
+/** The player behind a request that saves something. */
+async function savedPlayer(): Promise<Player> {
+  const player = requirePlayer();
+  await meetIfNew(player, Date.now());
+  return player;
+}
+
 type Body = Record<string, unknown>;
 async function bodyOf(request: { json(): Promise<unknown> }): Promise<Body> {
   const body = await request.json().catch(() => undefined);
@@ -89,7 +99,7 @@ async function bodyOf(request: { json(): Promise<unknown> }): Promise<Body> {
 api.get('/home', async (c) => {
   const now = Date.now();
   const player = currentPlayer();
-  if (player) await meet(player, now);
+  if (player && (await isKnown(player.id))) await meet(player, now);
   const [parcel, me, canWrap] = await Promise.all([
     readParcel(currentPostId(), player?.id, now),
     player ? loadMe(player, now) : undefined,
@@ -104,7 +114,13 @@ api.post('/pop', async (c) => {
   const bubbles = body.bubbles.map((i) => whole(i, 0, 200));
   const n = whole(body.n, 1, 1e9);
   return c.json<PopResponse>(
-    await popBubbles(currentPostId(), requirePlayer(), n, bubbles, Date.now())
+    await popBubbles(
+      currentPostId(),
+      await savedPlayer(),
+      n,
+      bubbles,
+      Date.now()
+    )
   );
 });
 
@@ -114,7 +130,7 @@ api.post('/guess', async (c) => {
   return c.json<GuessResponse>(
     await guess(
       currentPostId(),
-      requirePlayer(),
+      await savedPlayer(),
       whole(n, 1, 1e9),
       pick,
       Date.now()
@@ -129,14 +145,14 @@ api.post('/here', async (c) =>
 );
 
 api.post('/rush/start', async (c) =>
-  c.json<RushStart>(await startRush(requirePlayer(), Date.now()))
+  c.json<RushStart>(await startRush(await savedPlayer(), Date.now()))
 );
 
 api.post('/rush/finish', async (c) => {
   const { id, taps } = await bodyOf(c.req);
   return c.json<RushResult>(
     await finishRush(
-      requirePlayer(),
+      await savedPlayer(),
       currentPostId(),
       text(id),
       tapsFrom(taps),
@@ -152,7 +168,7 @@ api.post('/rush/share', async (c) => {
 
 api.post('/race/join', async (c) => {
   const now = Date.now();
-  const room = await joinRace(requirePlayer(), now);
+  const room = await joinRace(await savedPlayer(), now);
   // Take off the time spent here, or slower joiners would start late.
   const startsIn = room.startsIn - (Date.now() - now);
   return c.json<RaceRoom>({ ...room, startsIn });
@@ -167,7 +183,7 @@ api.post('/race/progress', async (c) => {
 api.post('/race/finish', async (c) => {
   const { id, taps } = await bodyOf(c.req);
   return c.json<RaceFinishResponse>(
-    await finishRace(requirePlayer(), text(id), tapsFrom(taps), Date.now())
+    await finishRace(await savedPlayer(), text(id), tapsFrom(taps), Date.now())
   );
 });
 
@@ -190,7 +206,7 @@ api.get('/ranks', async (c) => {
 api.post('/film', async (c) => {
   const { film } = await bodyOf(c.req);
   if (!isFilmId(film)) throw bad();
-  const player = requirePlayer();
+  const player = await savedPlayer();
   const me = await loadMe(player, Date.now());
   if (levelFor(me.stats.xp) < films[film].level) {
     throw new UserError(`Reach level ${films[film].level} to use this film.`);
@@ -200,7 +216,7 @@ api.post('/film', async (c) => {
 });
 
 api.post('/wrap', async (c) =>
-  c.json<WrapResponse>(await openWrap(requirePlayer(), Date.now()))
+  c.json<WrapResponse>(await openWrap(await savedPlayer(), Date.now()))
 );
 
 api.post('/forget-me', async (c) => {

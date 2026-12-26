@@ -417,6 +417,19 @@ describe('Rush', () => {
     expect((await home('ann')).me).toEqual(done.body.me);
   });
 
+  it('can be saved again after a failure, and pays once', async () => {
+    const { body: run } = await call<RushStart>('ann', '/api/rush/start', {});
+    const body = { id: run.id, taps: tapsAt(run.seed, true, 220) };
+    pass(70_000);
+    vi.spyOn(redis, 'zAdd').mockRejectedValueOnce(new Error('down'));
+    expect((await call('ann', '/api/rush/finish', body)).status).toBe(500);
+    const done = await call<RushResult>('ann', '/api/rush/finish', body);
+    expect(done.status).toBe(200);
+    expect(done.body.rank).toBe(1);
+    await call('ann', '/api/rush/finish', body);
+    expect((await home('ann')).me?.stats.rushRuns).toBe(1);
+  });
+
   it('rejects a run that finished before it could have', async () => {
     const { body: run } = await call<RushStart>('ann', '/api/rush/start', {});
     pass(5000);
@@ -577,6 +590,19 @@ describe('Race', () => {
     expect((await home('ann')).me?.stats.pops).toBe(pops);
   });
 
+  it('can save a result again after a failure', async () => {
+    const { body: room } = await call<RaceRoom>('ann', '/api/race/join', {});
+    pass(41_000);
+    const body = { id: room.id, taps: tapsAt(room.seed, false, 200) };
+    vi.spyOn(redis, 'hSet').mockRejectedValueOnce(new Error('down'));
+    expect((await call('ann', '/api/race/finish', body)).status).toBe(500);
+    expect((await call('ann', '/api/race/finish', body)).status).toBe(200);
+    const settled = await call<RaceSettled>('ann', '/api/race/settle', {
+      id: room.id,
+    });
+    expect(settled.body.standings).toHaveLength(1);
+  });
+
   it('says so when a result is too late', async () => {
     const { body: room } = await call<RaceRoom>('ann', '/api/race/join', {});
     pass(10_000 + 30_000 + 4_001);
@@ -719,8 +745,8 @@ describe('forgetting', () => {
   });
 
   it('carries on past an account that fails', async () => {
-    await home('bad');
-    await home('gone');
+    await call('bad', '/api/rush/start', {});
+    await call('gone', '/api/rush/start', {});
     deletedAccounts.add('t2_gone');
     const real = reddit.getUserById;
     vi.spyOn(reddit, 'getUserById').mockImplementation(async (id) => {
@@ -751,6 +777,44 @@ describe('forgetting', () => {
     await finishSheet('ann', 1);
     pass(3 * day);
     expect(redis.dump()).not.toContain('gone');
+  });
+
+  it('saves nothing about someone who only looks, even after erasing their data', async () => {
+    await home('gone');
+    expect(redis.dump()).not.toContain('"gone"');
+    await playEverything('gone');
+    await call('gone', '/api/forget-me', {});
+    // The page loads again straight after.
+    await home('gone');
+    expect(await redis.zScore('players', 't2_gone')).toBeUndefined();
+    expect(await redis.hGet('names', 't2_gone')).toBeUndefined();
+  });
+
+  it('pays nothing to a racer who erased their data before the end', async () => {
+    const { body: room } = await call<RaceRoom>('gone', '/api/race/join', {});
+    await call('ann', '/api/race/join', {});
+    pass(41_000);
+    for (const [user, gap] of [
+      ['gone', 200],
+      ['ann', 400],
+    ] as const) {
+      const taps = tapsAt(room.seed, false, gap);
+      await call(user, '/api/race/finish', { id: room.id, taps });
+    }
+    await call('gone', '/api/forget-me', {});
+    await call('ann', '/api/race/settle', { id: room.id });
+    expect(await redis.hGetAll('player:t2_gone')).toEqual({});
+  });
+
+  it('drops a replay after 30 days, even if others keep racing', async () => {
+    const ghost = (at: number) =>
+      JSON.stringify({ name: 'x', film: 'clear', score: 1, curve: [1], at });
+    await redis.hSet('ghosts:1', {
+      t2_old: ghost(start - 30 * day),
+      t2_new: ghost(start - 29 * day),
+    });
+    await call(undefined, '/internal/scheduler/forget-deleted', {});
+    expect(await redis.hKeys('ghosts:1')).toEqual(['t2_new']);
   });
 
   it('removes what a deleted post stored', async () => {
