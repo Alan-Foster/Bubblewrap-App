@@ -1,52 +1,62 @@
 # Bubblewrap
 
-A simple game that users can play by clicking bubble icons in a grid. 
-Originally a copypasta comment minigame made from combining spoilers, 
-this uses Custom Posts for the same effect.
+A sheet of bubble wrap that your whole community pops together, live, inside a Reddit post.
+There's something under every sheet. Pop enough bubbles to see what it is.
 
-The primary purpose of this app is not for entertainment, but for education. 
-This app is part of an ongoing video series showcasing how apps can be created on the Reddit Developer Platform.
-If I can build an app like this, so can you!
-
-Direct Link to This Page:
 https://developers.reddit.com/apps/bubblewrap-app
-
-Link to the YouTube Guide Video:
-(Place a Link Here)
 
 ## Features
 
-* How to go through documentation to understand a new platform
-* Use of // in-line documentation, to provide notes for other developers or temporarily disable code
-* Teaches addMenuItem functionality to create a post with the app
-* Examples of inline CSS styling within JSX, and how proper formatting makes reading easier
-* Shows the segmentation of code into different files and importing for use in main.tsx
-* Introduces the concept of React Hooks (useState, useEffect) for side effects in components
-* Dynamic list rendering using arrays to load bubbles in rows and columns
-* Interactive buttons that teaches event handling and state management of popped vs unpopped bubbles
-* Shows the actual process of creating an app, including the emotional ups and downs
+**Parcel.** Everyone looking at the post pops the same sheet, and you see other people's pops as they happen. Guess what's inside early for more XP. When the last bubble goes, the parcel opens and the next one arrives. Gold and soap bubbles give extra XP, and air pockets take their neighbors with them.
 
+**Rush.** Thirty seconds, alone. Keep popping quickly for a combo of up to 5x, finish rows and sheets for bonuses, grab clocks for more time, and stay off the taped bubbles.
 
-## Benefits
+**Race.** Up to eight people pop the same sheets at the same moment. If nobody else is around, you race replays of earlier runs, which are always labeled as replays.
 
-* A fun and simple way to review a Reddit Devvit app, and build your own!
-* Get frustrated with coding and distract yourself with the app instead!
-* Spend years of your life playing with virtual bubblewrap!
-* Show your friends and family and get them addicted too!
-* Start a cult around bubblewrap and the joy it brings!
+**Ranks.** Leaderboards for bubbles popped, best Rush, and personal wraps, by day, week, month, year and all time.
 
-## Add a Custom Post to your Subreddit
+**You.** Levels, badges, daily streaks, and films that change what your bubbles look like.
 
-* To the right of the "About Community" section at the top of your subreddit, click the Subreddit Menu dropdown (...) button
-* Select the option "Add a Bubblewrap Game" and wait 5-10 seconds for the green confirmation message
-* Refresh your page to show the new post under New Posts
-* The new post will have been created with the app as the primary post content. 
+**Your own wrap.** Members can create one personal bubble wrap post each and collect pops from everyone else. Moderators can turn this off.
 
-## Screenshots
+## Add it to your subreddit
 
-* App is still in early development. Images Coming Soon!
+1. Install the app from the link above.
+2. Open the subreddit menu (...) and choose **Add a Bubblewrap post**.
+
+In the app's settings, moderators can also have a new post made every day or every Monday, and choose whether members can create personal wraps.
+
+## Your data
+
+- Bubblewrap stores your user ID, username, scores, level, badges and film choice for the subreddit you play in.
+- **You > Delete my Bubblewrap data** erases it. Data from deleted Reddit accounts is erased automatically, once the account has been missing for two weeks.
+- Names attached to a sheet expire after 28 days, and race replays after 30.
+- Nothing is posted from your account unless you press **Comment my score**.
+
+## For developers
+
+This is a [Devvit Web](https://developers.reddit.com/docs) app: plain TypeScript and canvas in the browser, Hono on the server, Redis and Reddit's realtime channels in between. You need Node 22.12 or later.
+
+| Command          | What it does                                  |
+| ---------------- | --------------------------------------------- |
+| `npm install`    | Installs everything                           |
+| `npm run local`  | Runs the game on your computer without Reddit |
+| `npm run check`  | Type check, lint and tests                    |
+| `npm run dev`    | Playtests on your test subreddit              |
+| `npm run deploy` | Checks, then uploads a new version            |
+| `npm run launch` | Uploads, then submits for review              |
+
+For `npm run local`, open `http://localhost:5199/inline.html?user=alice` for the post as it looks in the feed, or `game.html?user=bob` for full screen. Use a different name in a second tab to play against yourself. The data is gone when you stop it.
+
+- `src/shared`: the rules, used by both sides. The browser plays a timed run, then the server plays the recorded taps again to work out the score.
+- `src/server`: the API, menu, scheduled jobs and storage.
+- `src/client`: the screens, the bubble sheet and the drawings.
+- `local`: stand-ins for Reddit's services.
 
 ## Changelog
+
+* 1.0.0 - Rebuilt from scratch on Devvit Web. Parcels with things inside, Rush, Race, ranks, levels, badges, films and personal wraps. The community pop count carries on from older versions.
+* 0.4.0 - Updated to using Sorted Sets to properly track user scores. Major refactoring.
 * 0.3.1 - Added loading screen and optimized code a bit
 * 0.3.0 - Updating to Devvit 0.11.4. Adding Realtime multiplayer with other users
 * 0.2.0 - Completely redesigned the height and width bubble generation code.
